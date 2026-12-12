@@ -2249,7 +2249,9 @@ function buildPaymentStatementCopy(options = {}) {
     data.appliedBy.forEach(row => lines.push(`- ${getPlayerName(row.payerId)}${row.recordedSettlement ? " (recorded settlement)" : ""}: ${currency(row.amount)}`));
   }
   if (!expensesFirst && opening > 0 && totalExpenses > 0) lines.push(`Carried balance used: ${currency(Math.min(opening, totalExpenses))}`);
-  lines.push("", `*${due > 0 ? `Amount to pay: ${currency(due)}` : remaining > 0 ? `${expensesFirst ? "Balance remaining" : "Remaining for future expenses"}: ${currency(remaining)}` : "Settled"}*`);
+  if (!(weekly && !expensesFirst && due > 0)) {
+    lines.push("", `*${due > 0 ? `Amount to pay: ${currency(due)}` : remaining > 0 ? `${expensesFirst ? "Balance remaining" : "Remaining for future expenses"}: ${currency(remaining)}` : "Settled"}*`);
+  }
   if (due > 0 && remaining > 0) lines.push(`Balance held separately: ${currency(remaining)}`);
   if (complete) {
     const transactionOrder = new Map((state.paymentTransactions || []).map((transaction,index) => [transaction.id,index]));

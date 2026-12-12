@@ -85,6 +85,8 @@ test('weekly statements show full charges by player and carry earlier funds into
   const before=value(c,'state');
   const text=h.run(c,'buildPaymentStatementCopy({groupId:"g",weekEnd:"2026-12-13"})');
   assert.match(text,/Weekly Statement[\s\S]*Amount to pay: 35 AED/);
+  assert.equal((text.match(/\*Amount to pay:/g)||[]).length,1);
+  assert.equal((h.run(c,'buildPaymentStatementCopy({groupId:"g",advance:true,weekEnd:"2026-12-13"})').match(/\*Amount to pay:/g)||[]).length,1);
   assert.match(text,/Balance carried forward: 15 AED/);
   assert.match(text,/\*A\*[\s\S]*Friday session: 25 AED[\s\S]*\*B\*[\s\S]*Friday session: 25 AED/);
   assert.match(text,/Total expenses: 50 AED/);

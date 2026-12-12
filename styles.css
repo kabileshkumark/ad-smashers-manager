@@ -987,7 +987,9 @@ img {
 
 .payment-visibility-controls {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
   gap: 4px;
   justify-self: end;
 }
@@ -996,6 +998,8 @@ img {
   width: 36px;
   min-width: 36px;
   height: 36px;
+  min-height: 36px;
+  flex: 0 0 36px;
   padding: 7px;
   aspect-ratio: 1;
 }
