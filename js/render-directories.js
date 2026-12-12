@@ -80,7 +80,7 @@ function renderArchivedPlayers() {
   const players = ledgerPlayersAlphabetical().filter((player) => player.archivedAt);
   if (!players.length) return "";
   return `<details class="archived-players">
-    <summary>Removed players (${players.length})</summary>
+    <summary>Discontinued players (${players.length})</summary>
     <div class="grid two">${players.map((player) => `
       <article class="row-card">
         <div class="row-main">
@@ -121,7 +121,7 @@ function renderPlayerCard(player) {
         </div>
         <div class="player-card-actions" aria-label="Player edit actions">
           <button class="btn icon-only" type="button" data-action="edit-player" data-player="${escapeAttr(player.id)}" aria-label="Edit ${escapeAttr(playerLabel)}" title="Edit">${icon("edit")}</button>
-          <button class="btn icon-only danger" type="button" data-action="delete-player" data-player="${escapeAttr(player.id)}" aria-label="Delete ${escapeAttr(playerLabel)}" title="Delete">${icon("trash")}</button>
+          <button class="btn icon-only" type="button" data-action="discontinue-player" data-player="${escapeAttr(player.id)}" aria-label="Discontinue ${escapeAttr(playerLabel)}" title="Discontinue">${icon("pause")}</button>
         </div>
       </div>
       <div class="meta-grid player-card-meta-grid">

@@ -946,11 +946,11 @@ function executeConfirmedDelete(target) {
   if (deleteType === "payment-group") {
     const group = getPaymentGroup(target.dataset.paymentGroup);
     if (!group) return cannotDelete();
-    group.active = false;
+    discontinuePaymentGroup(group);
     syncSessionStages();
     modal = null;
     saveState();
-    showToast("Payment group deleted.");
+    showToast("Payment group discontinued. History preserved.");
     return true;
   }
   if (deleteType === "payment-transaction") {
@@ -1146,11 +1146,49 @@ function allocateLedgerCoverage(detailsList, amount, field, source = {}) {
   return { applied, remaining };
 }
 
+function paymentGroupFundingKey(playerId, sourceId) {
+  return JSON.stringify([playerId, sourceId]);
+}
+
+function closePaymentGroupPeriod(group) {
+  const snapshot = ledgerCoverageSnapshot();
+  const members = uniqueIds([...(group.playerIds || []), group.payerId].filter(Boolean));
+  const prior = group.financialPeriods || [];
+  const previousItems = new Set(prior.flatMap(period => period.itemKeys));
+  const previousSources = new Set(prior.flatMap(period => period.sourceKeys));
+  const itemKeys = members.flatMap(id => (snapshot.ledgersByPlayer.get(id) || []).map(item => item.key)).filter(key => !previousItems.has(key));
+  const sourceKeys = members.flatMap(id => (snapshot.coverageSourcesByPlayer.get(id) || []).map(source => paymentGroupFundingKey(id, source.id))).filter(key => !previousSources.has(key));
+  group.financialPeriods = [...prior, { playerIds: [...group.playerIds], payerId: group.payerId, itemKeys, sourceKeys, transactionIds: paymentGroupTransactions(group.id).map(transaction => transaction.id), endedAt: new Date().toISOString() }];
+}
+
+function financialPaymentGroups() {
+  return (state.paymentGroups || []).filter(group => group.active !== false).flatMap(group => {
+    const periods = group.financialPeriods || [];
+    const history = periods.map((period, index) => ({ ...group, ...period, id: `${group.id}:period:${index}` }));
+    return [...history, ...(group.discontinuedAt ? [] : [{ ...group,
+      excludedItemKeys: periods.flatMap(period => period.itemKeys),
+      excludedSourceKeys: periods.flatMap(period => period.sourceKeys)
+    }])];
+  });
+}
+
+function paymentGroupAcceptsSource(group, playerId, source) {
+  const key = paymentGroupFundingKey(playerId, source.id);
+  return group.sourceKeys ? group.sourceKeys.includes(key) : !(group.excludedSourceKeys || []).includes(key);
+}
+
+function discontinuePaymentGroup(group) {
+  if (!group || group.discontinuedAt) return;
+  closePaymentGroupPeriod(group);
+  group.discontinuedAt = new Date().toISOString();
+}
+
 function paymentGroupLedgerDetails(group, ledgersByPlayer) {
   const memberIds = paymentGroupPlayerIds(group);
   const memberOrder = new Map(memberIds.map((playerId, index) => [playerId, index]));
   return memberIds
     .flatMap((playerId) => ledgersByPlayer.get(playerId) || [])
+    .filter(details => group.itemKeys ? group.itemKeys.includes(details.key) : !(group.excludedItemKeys || []).includes(details.key))
     .sort((a, b) => {
       const dateCompare = String(a.item?.date || "").localeCompare(String(b.item?.date || ""));
       if (dateCompare) return dateCompare;
@@ -1280,14 +1318,14 @@ function fundingSourceExistsBy(source, event) {
 }
 
 function prepareSharedAdvanceSources(sources, ledgers) {
-  const groups = (state.paymentGroups || []).filter((group) => group.active !== false);
+  const groups = financialPaymentGroups();
   const candidates = [...sources].flatMap(([playerId, items]) => items
     .filter((source) => source.type === "credit" && source.date && ["activity-contribution", "payment-credit"].includes(source.sourceType))
     .map((source) => ({ playerId, source })))
     .sort((a, b) => compareCoverageSources(a.source, b.source) || a.playerId.localeCompare(b.playerId));
   const processed = new Set();
   for (const { playerId, source } of candidates) {
-    const eligibleGroups = groups.filter((group) => paymentGroupPlayerIds(group).includes(playerId)
+    const eligibleGroups = groups.filter((group) => paymentGroupPlayerIds(group).includes(playerId) && paymentGroupAcceptsSource(group, playerId, source)
       && paymentGroupPlayerIds(group).some((id) => (sources.get(id) || []).some((item) => item.type === "advance" && item.date && fundingSourceExistsBy(item, source))));
     if (eligibleGroups.length) {
       // Replay known funding before this contribution. Later payments cannot reopen an earlier cycle.
@@ -1347,7 +1385,7 @@ function allocateLedgerCoverageSnapshot(sourceInputs, ledgerInputs) {
     ...(state.players || []).map((player) => player.id),
     ...Object.keys(state.advances || {})
   ]);
-  const activePaymentGroups = (state.paymentGroups || []).filter((group) => group.active !== false);
+  const activePaymentGroups = financialPaymentGroups();
   const groupedPlayerIds = new Set(activePaymentGroups.flatMap((group) => [...paymentGroupPlayerIds(group), group.payerId]).filter(Boolean));
 
   playerIds.forEach((playerId) => {
@@ -1410,6 +1448,7 @@ function allocateLedgerCoverageSnapshot(sourceInputs, ledgerInputs) {
     // Keep source objects shared across groups so each deposit can be spent only once.
     const groupSources = uniqueIds([...memberIds, group.payerId].filter(Boolean))
       .flatMap((playerId) => (coverageSourcesByPlayer.get(playerId) || []).map((source) => ({ playerId, source })))
+      .filter(({playerId, source}) => paymentGroupAcceptsSource(group, playerId, source))
       .sort((a, b) => compareCoverageSources(a.source, b.source) || a.playerId.localeCompare(b.playerId));
     let advanceApplied = 0;
     let creditApplied = 0;
@@ -1443,6 +1482,11 @@ function allocateLedgerCoverageSnapshot(sourceInputs, ledgerInputs) {
   playerIds.forEach((playerId) => {
     const summary = playerSummaries.get(playerId);
     const detailsList = ledgersByPlayer.get(playerId) || [];
+    if (groupedPlayerIds.has(playerId)) {
+      const own = allocateChronologicalCoverage(detailsList, coverageSourcesByPlayer.get(playerId));
+      summary.advanceApplied = ledgerMoney(summary.advanceApplied + own.advanceApplied);
+      summary.ownCreditApplied = ledgerMoney(summary.ownCreditApplied + own.ownCreditApplied);
+    }
     summary.remainingAdvance = coverageSourceRemaining(coverageSourcesByPlayer.get(playerId), "advance");
     summary.remainingCredit = coverageSourceRemaining(coverageSourcesByPlayer.get(playerId), "credit");
     summary.groupAdvanceReceived = ledgerMoney(detailsList.reduce((total, details) => total + details.groupAdvanceApplied, 0));
@@ -2008,6 +2052,8 @@ function buildPlayerLatestAdvanceCopy(playerId) {
     `*Balance: ${currency(summary.balance)}*`
   ];
   appendAdvanceUsageCopy(lines, summary.deductions, false, advanceSummaryMemberIds(playerId));
+  appendAdvanceUnpaidItems(lines, [playerId], ledgerCoverageSnapshot());
+  lines.push(`*Amount Due: ${currency(playerBalance(playerId))}*`);
   return finishPaymentSummaryCopy(lines);
 }
 
@@ -2037,11 +2083,188 @@ function buildPlayerCompleteAdvanceCopy(playerId) {
     );
   });
   appendAdvanceUsageCopy(lines, cycles.flatMap((cycle) => cycle.deductions), true, advanceSummaryMemberIds(playerId));
+  appendAdvanceUnpaidItems(lines, [playerId], ledgerCoverageSnapshot());
+  lines.push(`*Amount Due: ${currency(playerBalance(playerId))}*`);
   return finishPaymentSummaryCopy(lines);
 }
 
 const PAYMENT_SUMMARY_DISCLAIMER = "_This is an automated message generated via AD Smashers Manager app._";
 const PAYMENT_REMINDER_INSTRUCTIONS = "Please share the payment via Aani. If not available, DM me for A/C details.";
+
+function statementDubaiDate(now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dubai", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now);
+  const part = type => parts.find(item => item.type === type).value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+function statementDateOffset(date, days) {
+  const value = new Date(`${date}T00:00:00Z`);
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
+}
+
+function statementFollowingSunday(date) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return "";
+  const value = new Date(`${date}T00:00:00Z`);
+  if (!Number.isFinite(value.getTime()) || value.toISOString().slice(0, 10) !== date) return "";
+  return statementDateOffset(date, (7 - value.getUTCDay()) % 7);
+}
+
+function selectedStatementWeekEnd(now = new Date()) {
+  const selected = String(uiState.statementWeekEnd || "");
+  if (/^\d{4}-\d{2}-\d{2}$/.test(selected) && new Date(`${selected}T00:00:00Z`).getUTCDay() === 0) return selected;
+  const requested = typeof URLSearchParams !== "undefined" && typeof window !== "undefined" ? new URLSearchParams(window.location?.search || "").get("weekEnding") || "" : "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(requested) && new Date(`${requested}T00:00:00Z`).getUTCDay() === 0) return requested;
+  const today = statementDubaiDate(now);
+  return statementDateOffset(today, -new Date(`${today}T00:00:00Z`).getUTCDay());
+}
+
+function paymentStatementData({ playerId = "", groupId = "", mode = "weekly", weekEnd = selectedStatementWeekEnd() } = {}) {
+  return withLedgerCoverageSnapshotCache(() => {
+    const complete = mode === "complete";
+    const sinceAdvance = mode === "since-advance";
+    const group = groupId ? getPaymentGroup(groupId) : null;
+    const currentMembers = group ? paymentGroupSummaryPlayerIds(group) : [playerId];
+    const members = uniqueIds([...currentMembers, ...(group?.financialPeriods || []).flatMap(period => period.playerIds)]);
+    const snapshot = ledgerCoverageSnapshot();
+    const allItems = paymentSummaryChargeItems(members, { includeDirectActivityPayments: true }).map(item => ({ ...item,
+      charges: item.charges.filter(charge => currentMembers.includes(charge.playerId) || (group?.financialPeriods || []).some(period => period.playerIds.includes(charge.playerId) && period.itemKeys.includes(charge.key)))
+    })).filter(item => item.charges.length);
+    const itemKeys = new Set(allItems.flatMap(item => item.charges.map(charge => charge.key)));
+    const funding = paymentReminderFunding(members, snapshot, allItems);
+    const contributions = new Map();
+    const add = (key, row, date, amount) => {
+      if (amount <= 0) return;
+      const id = JSON.stringify([key, date]);
+      const existing = contributions.get(id);
+      if (existing) existing.amount = ledgerMoney(existing.amount + amount);
+      else contributions.set(id, { ...row, date, amount: ledgerMoney(amount) });
+    };
+    funding.allocations.filter(allocation => itemKeys.has(allocation.itemKey)).forEach(allocation => {
+      const row = funding.contributions.get(allocation.sourceKey);
+      if (row) add(allocation.sourceKey, row, row.date || allocation.date || "", allocation.amount);
+    });
+    funding.contributions.forEach((row, key) => {
+      if (currentMembers.includes(row.payerId)) add(key, row, row.date || "", row.available);
+    });
+    const end = complete ? "9999-12-31" : sinceAdvance ? statementDateOffset(statementDubaiDate(), 1) : weekEnd;
+    const lastAdvanceDate = members.flatMap(id => playerIntentionalAdvancePayments(id)).map(payment => payment.date).filter(date => date && date < end).sort().at(-1) || "";
+    const start = complete ? "" : sinceAdvance ? lastAdvanceDate : statementDateOffset(weekEnd, -7);
+    const beforeEnd = date => !date || date < end;
+    const chargeTotal = items => ledgerMoney(items.reduce((sum, item) => sum + item.charges.reduce((subtotal, charge) => subtotal + charge.amount, 0), 0));
+    const before = allItems.filter(item => beforeEnd(item.date) && item.date < start);
+    const items = allItems.filter(item => beforeEnd(item.date) && (!start || item.date >= start));
+    const allContributions = [...contributions.values()].filter(row => beforeEnd(row.date));
+    const opening = complete ? 0 : ledgerMoney(allContributions.filter(row => !row.date || row.date < start).reduce((sum, row) => sum + row.amount, 0) - chargeTotal(before));
+    const incoming = allContributions.filter(row => !start || (row.date && row.date >= start));
+    const totalAdded = ledgerMoney(incoming.reduce((sum, row) => sum + row.amount, 0));
+    const totalExpenses = chargeTotal(items);
+    const closing = ledgerMoney(opening + totalAdded - totalExpenses);
+    const covered = new Map();
+    const coveredBeforeStart = new Map();
+    const appliedBy = new Map();
+    const periodItemKeys = new Set(items.flatMap(item => item.charges.map(charge => charge.key)));
+    funding.allocations.filter(allocation => itemKeys.has(allocation.itemKey)).forEach(allocation => {
+      const row = funding.contributions.get(allocation.sourceKey);
+      const date = row?.date || allocation.date || "";
+      if (row && beforeEnd(date)) {
+        if (!date || date < start) coveredBeforeStart.set(allocation.itemKey, ledgerMoney((coveredBeforeStart.get(allocation.itemKey) || 0) + allocation.amount));
+        covered.set(allocation.itemKey, ledgerMoney((covered.get(allocation.itemKey) || 0) + allocation.amount));
+        if (periodItemKeys.has(allocation.itemKey) || (!complete && date >= start)) {
+          const payer = row.payerId || row.playerId;
+          const key = JSON.stringify([payer, row.type === "Recorded settlement"]);
+          const entry = appliedBy.get(key) || { payerId: payer, recordedSettlement: row.type === "Recorded settlement", amount: 0 };
+          entry.amount = ledgerMoney(entry.amount + allocation.amount);
+          appliedBy.set(key, entry);
+        }
+      }
+    });
+    const due = ledgerMoney(allItems.filter(item => beforeEnd(item.date)).reduce((sum,item) => sum + item.charges.reduce((subtotal,charge) => subtotal + Math.max(0,ledgerMoney(charge.amount - (covered.get(charge.key) || 0))),0),0));
+    const carriedItems = before.map(item => ({...item, charges:item.charges.map(charge => ({...charge, originalAmount:charge.amount,
+      paidBefore:Math.min(charge.amount, coveredBeforeStart.get(charge.key) || 0),
+      amount:Math.max(0,ledgerMoney(charge.amount - (coveredBeforeStart.get(charge.key) || 0)))
+    })).filter(charge => charge.amount > 0)})).filter(item => item.charges.length);
+    const carriedTotal = chargeTotal(carriedItems);
+    return { name: group?.name || getPlayerName(playerId), members, group: Boolean(group), complete, sinceAdvance, lastAdvanceDate, start, end, opening,
+      displayItems:[...carriedItems,...items], displayTotal:ledgerMoney(carriedTotal+totalExpenses), openingFunds:ledgerMoney(opening+carriedTotal), carriedTotal,
+      items, contributions: incoming, totalAdded, totalExpenses, closing,
+      appliedBy: [...appliedBy.values()],
+      due, remaining: Math.max(0, ledgerMoney(closing + due)) };
+  });
+}
+
+function buildPaymentStatementCopy(options = {}) {
+  const data = paymentStatementData(options);
+  const { name, members, group, complete, start, end, contributions, totalAdded, due, remaining } = data;
+  const items = data.displayItems;
+  const totalExpenses = data.displayTotal;
+  const opening = data.openingFunds;
+  const expensesFirst = options.advance && !complete;
+  const weekly = !complete && !data.sinceAdvance;
+  const advanceWeekly = weekly && options.advance;
+  const simpleDue = weekly && !options.advance && due > 0;
+  if (data.sinceAdvance && !data.lastAdvanceDate) return finishPaymentSummaryCopy([`*Activities Since Last Advance - ${name}*`, "No active Advance deposit is recorded."]);
+  const outcome = due > 0 ? `Amount to pay: ${currency(due)}` : remaining > 0 ? `Your remaining balance: ${currency(remaining)}` : "Settled";
+  const lines = [`*${data.sinceAdvance ? "Activities Since Last Advance" : `${complete ? "Complete" : "Weekly"} Statement`} - ${name}*`];
+  if (!expensesFirst) lines.push(`*${outcome}*`);
+  if (due > 0 && remaining > 0) lines.push(`Balance held separately: ${currency(remaining)} (not available for these dues)`);
+  if (group) lines.push(`Members: ${members.map(getPlayerName).join(", ")}`);
+  const fundingLines = [];
+  if (opening > 0) {
+    if (!advanceWeekly) fundingLines.push("");
+    fundingLines.push(`${advanceWeekly ? "Advance remaining as of last week" : "Balance carried forward"}: ${currency(opening)}`);
+  }
+  if (contributions.length) {
+    fundingLines.push("", `*${complete ? "Contributions" : data.sinceAdvance ? "Last Advance" : "Money added this week"}*`);
+    const combined = new Map();
+    contributions.forEach(row => {
+      const payer = row.payerId || row.playerId;
+      const key = JSON.stringify([row.date, payer]);
+      const entry = combined.get(key) || { date: row.date, payer, amount: 0, descriptions: new Set() };
+      entry.amount = ledgerMoney(entry.amount + row.amount);
+      if (row.description) entry.descriptions.add(row.description);
+      if (row.type === "Recorded settlement") entry.descriptions.add("Recorded settlement");
+      combined.set(key, entry);
+    });
+    [...combined.values()].sort((a,b) => a.date.localeCompare(b.date) || getPlayerName(a.payer).localeCompare(getPlayerName(b.payer))).forEach(row => {
+      fundingLines.push(`- ${row.date ? formatDate(row.date) : "Earlier contribution"} - ${getPlayerName(row.payer)}${row.descriptions.size ? ` (${[...row.descriptions].join(", ")})` : ""}: ${currency(row.amount)}`);
+    });
+    if (combined.size > 1) fundingLines.push(`*Total ${complete ? "contributions" : "added"}: ${currency(totalAdded)}*`);
+  }
+  if (!expensesFirst || advanceWeekly) lines.push(...fundingLines);
+  const hasExpenses = items.some(item => item.charges.some(charge => charge.amount > 0));
+  if (hasExpenses && !simpleDue) lines.push("", `*${complete ? "Expenses" : data.sinceAdvance ? "Activity details" : weekly ? "This week's expenses" : "Expenses (including earlier unpaid activities)"}*`);
+  members.forEach(id => {
+    const usage = items.flatMap(item => item.charges.filter(charge => charge.playerId === id && charge.amount > 0).map(charge => ({ item, charge })));
+    if (!usage.length) return;
+    if (group || complete || simpleDue) lines.push("");
+    if (group) lines.push(`*${getPlayerName(id)}*`);
+    usage.forEach(({item,charge}) => lines.push(`- ${item.date ? formatDate(item.date) : "Date not set"} - ${item.label}: ${currency(charge.originalAmount ?? charge.amount)}${charge.originalAmount !== undefined && charge.paidBefore > 0 ? ` (paid earlier: ${currency(charge.paidBefore)}; unpaid: ${currency(charge.amount)})` : ""}`));
+    if (group) lines.push(`Total: ${currency(ledgerMoney(usage.reduce((sum,row) => sum + row.charge.amount,0)))}`);
+  });
+  if (hasExpenses && !(simpleDue && !contributions.length && !opening && !items.some(item => item.charges.some(charge => charge.paidBefore > 0)))) lines.push("", `*${data.carriedTotal ? "Total to account for" : "Total expenses"}: ${currency(totalExpenses)}*`);
+  if (expensesFirst && !advanceWeekly) lines.push(...fundingLines);
+  if (!group && data.appliedBy.length && !advanceWeekly) {
+    lines.push("", "*Paid toward your expenses*");
+    data.appliedBy.forEach(row => lines.push(`- ${getPlayerName(row.payerId)}${row.recordedSettlement ? " (recorded settlement)" : ""}: ${currency(row.amount)}`));
+  }
+  if (!expensesFirst && opening > 0 && totalExpenses > 0) lines.push(`Carried balance used: ${currency(Math.min(opening, totalExpenses))}`);
+  lines.push("", `*${due > 0 ? `Amount to pay: ${currency(due)}` : remaining > 0 ? `${expensesFirst ? "Balance remaining" : "Remaining for future expenses"}: ${currency(remaining)}` : "Settled"}*`);
+  if (due > 0 && remaining > 0) lines.push(`Balance held separately: ${currency(remaining)}`);
+  if (complete) {
+    const transactionOrder = new Map((state.paymentTransactions || []).map((transaction,index) => [transaction.id,index]));
+    const history = (options.groupId ? paymentGroupTransactions(options.groupId) : playerPaymentTransactions(options.playerId))
+      .filter(paymentTransactionIsUserReceipt).sort((a,b) => String(a.date || "").localeCompare(String(b.date || "")) || String(a.createdAt || "").localeCompare(String(b.createdAt || "")) || transactionOrder.get(a.id) - transactionOrder.get(b.id));
+    if (history.length) {
+      lines.push("", "*Original payment records*");
+      history.forEach(transaction => {
+        const amount = options.groupId || transaction.paidById === options.playerId ? transaction.amountPaid : paymentTransactionAppliedForPlayer(transaction, options.playerId);
+        if (amount > 0) lines.push(`- ${transaction.date ? formatDate(transaction.date) : "Date not set"} - ${getPlayerName(transaction.paidById)}: ${currency(amount)}${amount < transaction.amountPaid ? " for you" : ""} - ${!paymentTransactionIsActive(transaction) ? "Reversed; excluded from totals" : transaction.type === "advance-payment" ? "Advance" : "Payment"}`);
+      });
+    }
+  }
+  return finishPaymentReminderCopy(lines, due);
+}
 
 function finishPaymentSummaryCopy(lines) {
   return [...lines, "", PAYMENT_SUMMARY_DISCLAIMER].join("\n");
@@ -2494,6 +2717,17 @@ function buildPaymentGroupAdvanceSummaryCopy(groupId, mode = "latest") {
       const label = activity ? ` paid for ${activity.name || "Activity"}` : "";
       lines.push(`- ${cycle.date ? formatDate(cycle.date) : "Date not set"} - ${getPlayerName(cycle.playerId)}${label}: ${currency(cycle.received)}`);
     });
+    const firstAdvanceDate = accounts.flatMap(account => account.cycles.filter(cycle => cycle.sourceType === "advance-payment").map(cycle => cycle.date)).filter(Boolean).sort()[0] || "";
+    const otherContributions = (state.activities || []).filter(activity => !activityIsShuttle(activity) && (!firstAdvanceDate || activity.date >= firstAdvanceDate))
+      .flatMap(activity => members.filter(playerId => playerId !== activitySettlementOwnerId(activity) && !cycles.some(cycle => cycle.playerId === playerId && cycle.activityId === activity.id))
+        .map(playerId => ({activity, playerId, amount: activityContributionAmount(activity, playerId)}))).filter(row => row.amount > 0 && (complete || !advanceContributionCutoff(row.playerId, members) || row.activity.date >= advanceContributionCutoff(row.playerId, members)));
+    if (otherContributions.length) {
+      lines.push("", "*Other Activity Contributions (outside Advance)*");
+      otherContributions.sort((a,b) => a.activity.date.localeCompare(b.activity.date)).forEach(({activity,playerId,amount}) => {
+        lines.push(`- ${formatDate(activity.date)} - ${getPlayerName(playerId)} paid for ${activity.name || "Activity"}: ${currency(amount)}`);
+      });
+      lines.push(`*Other Contributions: ${currency(ledgerMoney(otherContributions.reduce((sum,row)=>sum+row.amount,0)))}*`);
+    }
     lines.push("", `*Total Advance: ${currency(totalReceived)}*`, "", "*Usage by member*");
     advanceUsageByMember(cycles.flatMap((cycle) => cycle.deductions), members).forEach(({ playerId, items, amount }) => {
       const scope = members.includes(playerId) ? "" : " (outside this group)";
@@ -2513,9 +2747,23 @@ function buildPaymentGroupAdvanceSummaryCopy(groupId, mode = "latest") {
     if (!complete && currentBalance > selectedBalance) {
       lines.push(`Balance from these advances: ${currency(selectedBalance)}`, `Earlier advance balance: ${currency(ledgerMoney(currentBalance - selectedBalance))}`);
     }
-    lines.push(`*Remaining Advance: ${currency(currentBalance)}*`, `*Amount Due: ${currency(paymentSummaryCoverage(members, snapshot).balance)}*`);
+    lines.push(`*Remaining Advance: ${currency(currentBalance)}*`);
+    appendAdvanceUnpaidItems(lines, members, snapshot);
+    lines.push(`*Amount Due: ${currency(paymentSummaryCoverage(members, snapshot).balance)}*`);
     return finishPaymentSummaryCopy(lines);
   });
+}
+
+function appendAdvanceUnpaidItems(lines, members, snapshot) {
+  const rows = members.map(playerId => ({ playerId, items: playerPendingPaymentItems(playerId, snapshot) })).filter(row => row.items.length);
+  if (!rows.length) return;
+  lines.push("", "*Unpaid Items*");
+  rows.forEach(({playerId, items}) => {
+    lines.push("", `*${getPlayerName(playerId)}*`);
+    items.forEach(item => lines.push(paymentSummaryPendingLine(item)));
+    lines.push(`*${getPlayerName(playerId)} due: ${currency(ledgerMoney(items.reduce((sum, item) => sum + item.amount, 0)))}*`);
+  });
+  lines.push("");
 }
 
 function buildPaymentGroupCurrentCopy(groupId = "", type = "summary") {
@@ -2600,7 +2848,7 @@ function advancePlayersOrder(players) {
 
 function paymentGroupsList() {
   return [...(state.paymentGroups || [])]
-    .filter((group) => group.active !== false)
+    .filter((group) => group.active !== false && !group.discontinuedAt)
     .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" }));
 }
 
@@ -2655,7 +2903,7 @@ function paymentGroupMembers(group) {
 function paymentGroupMembershipConflicts(playerIds, excludedGroupId = "", payerId = "") {
   const selectedIds = new Set(uniqueIds(playerIds || []));
   return (state.paymentGroups || [])
-    .filter((group) => group.active !== false && group.id !== excludedGroupId)
+    .filter((group) => group.active !== false && !group.discontinuedAt && group.id !== excludedGroupId)
     .map((group) => ({
       group,
       playerIds: paymentGroupPlayerIds(group).filter((playerId) => (
@@ -2676,14 +2924,16 @@ function paymentGroupMemberNames(group) {
 }
 
 function paymentGroupTransactions(groupId) {
-  const memberIds = new Set(paymentGroupPlayerIds(getPaymentGroup(groupId)));
+  const group = getPaymentGroup(groupId);
+  const memberIds = new Set(paymentGroupPlayerIds(group));
+  const historicalIds = new Set((group?.financialPeriods || []).flatMap(period => period.transactionIds || []));
   return [...(state.paymentTransactions || [])]
     .map((transaction, index) => ({ transaction, index }))
-    .filter(({ transaction }) => transaction.groupId === groupId || (
+    .filter(({ transaction }) => historicalIds.has(transaction.id) || (!group?.discontinuedAt && (transaction.groupId === groupId || (
       !transaction.groupId
       && ["player-payment", "advance-payment"].includes(transaction.type)
       && memberIds.has(transaction.paidById)
-    ))
+    ))))
     .sort((a, b) => (
       String(b.transaction.createdAt || b.transaction.date || "").localeCompare(String(a.transaction.createdAt || a.transaction.date || ""))
       || b.index - a.index

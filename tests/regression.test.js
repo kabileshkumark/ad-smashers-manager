@@ -1504,18 +1504,18 @@ test("payment summary previews use current ledger totals and keep history transa
   assert.match(dueText, /_This is an automated message generated via AD Smashers Manager app\._$/);
 
   const modalHtml = run(context, 'renderPlayerPaymentSummaryModal("p1")');
-  assert.match(modalHtml, /Payment Summary/);
+  assert.match(modalHtml, /Weekly Statement/);
   assert.match(modalHtml, /Shareable preview/);
-  assert.match(modalHtml, /Summary/);
-  assert.match(modalHtml, /Due Reminder/);
-  assert.ok(modalHtml.indexOf('data-summary-mode="reminder"') < modalHtml.indexOf('data-summary-mode="summary"'));
-  assert.match(modalHtml, /summary-mode-option active[^>]*aria-selected="true"[^>]*data-action="set-payment-summary-mode"[^>]*data-summary-mode="reminder"/);
-  assert.match(modalHtml, /Copy Reminder/);
-  assert.match(modalHtml, /copy-player-payment-summary/);
+  assert.match(modalHtml, /Complete Statement/);
+  assert.doesNotMatch(modalHtml, /Due Reminder/);
+  assert.ok(modalHtml.indexOf('data-summary-mode="weekly"') < modalHtml.indexOf('data-summary-mode="complete"'));
+  assert.match(modalHtml, /summary-mode-option active[^>]*aria-selected="true"[^>]*data-action="set-payment-summary-mode"[^>]*data-summary-mode="weekly"/);
+  assert.match(modalHtml, /Copy Weekly Statement/);
+  assert.match(modalHtml, /copy-payment-statement/);
   assert.doesNotMatch(modalHtml, /Copy Full History|Copy Due History/);
   const summaryModalHtml = run(context, 'renderPlayerPaymentSummaryModal("p1", "summary")');
-  assert.match(summaryModalHtml, /Copy Summary/);
-  assert.match(summaryModalHtml, /Payments from the start/);
+  assert.match(summaryModalHtml, /Copy Complete Statement/);
+  assert.match(summaryModalHtml, /Original payment records/);
 
   const groupCardHtml = run(context, 'renderPaymentGroupCard(getPaymentGroup("copy-group"))');
   assert.match(groupCardHtml, /open-payment-group-summary/);
@@ -1527,11 +1527,11 @@ test("payment summary previews use current ledger totals and keep history transa
   assert.match(groupAmountInput, /placeholder="0"/);
 
   const groupModalHtml = run(context, 'renderPaymentGroupSummaryModal("copy-group")');
-  assert.match(groupModalHtml, /Payment Group Summary/);
+  assert.match(groupModalHtml, /Weekly Statement/);
   assert.match(groupModalHtml, /Shareable preview/);
-  assert.ok(groupModalHtml.indexOf('data-summary-mode="reminder"') < groupModalHtml.indexOf('data-summary-mode="summary"'));
-  assert.match(groupModalHtml, /Copy Reminder/);
-  assert.match(groupModalHtml, /copy-payment-group-summary/);
+  assert.ok(groupModalHtml.indexOf('data-summary-mode="weekly"') < groupModalHtml.indexOf('data-summary-mode="complete"'));
+  assert.match(groupModalHtml, /Copy Weekly Statement/);
+  assert.match(groupModalHtml, /copy-payment-statement/);
 
   const groupText = run(context, 'buildPaymentGroupSummaryCopy("copy-group")');
   assert.match(groupText, /\*Payment Summary - Aishu Group\*/);
@@ -1627,14 +1627,14 @@ test("a single unpaid session produces a compact individual reminder without emp
     "Please share the payment via Aani. If not available, DM me for A/C details.", "",
     "_This is an automated message generated via AD Smashers Manager app._"
   ].join("\n"));
-  assert.ok(run(context, 'renderPlayerPaymentSummaryModal("a")').includes(text));
+  assert.ok(run(context, 'renderPlayerPaymentSummaryModal("a")').includes(run(context, 'escapeHtml(buildPaymentStatementCopy({playerId:"a"}))')));
   run(context, 'render = () => {}; copyText = value => { globalThis.copiedText = value; }');
   context.__target = {
-    dataset: { action: "copy-player-payment-summary", player: "a", summaryMode: "reminder" },
+    dataset: { action: "copy-payment-statement", statementPlayer: "a", statementMode: "weekly" },
     disabled: false, closest: () => null
   };
   run(context, 'handleClick({target: {matches: () => false, closest: selector => selector === "[data-action]" ? __target : null}})');
-  assert.equal(run(context, "copiedText"), text);
+  assert.equal(run(context, "copiedText"), run(context, 'buildPaymentStatementCopy({playerId:"a"})'));
   assertDueStatementReconciles(context, ["a"]);
   assert.deepEqual(jsonValue(context, "state"), before);
 });
@@ -2173,11 +2173,11 @@ test("group advance summaries combine deposits and split usage by member without
     assert.doesNotMatch(copy, /\*Latest Advance - W|\*Complete Advance Summary - W/);
     assert.equal((copy.match(/This is an automated message generated via AD Smashers Manager app/g) || []).length, 1);
     const html = run(context, `renderPaymentGroupSummaryModal("summary-group", "advances", "${mode}")`);
-    assert.ok(html.includes(run(context, `escapeHtml(buildPaymentGroupAdvanceSummaryCopy("summary-group", "${mode}"))`)));
-    assert.match(html, /--summary-mode-count: 3/);
-    assert.match(html, /Latest Advances/);
-    assert.match(html, /Complete Summary/);
-    assert.ok(html.includes(`data-advance-mode="${mode}"`));
+    assert.ok(html.includes(run(context, `escapeHtml(buildPaymentStatementCopy({groupId:"summary-group",mode:"${mode === "latest" ? "weekly" : "complete"}"}))`)));
+    assert.match(html, /--summary-mode-count: 2/);
+    assert.match(html, /Weekly Statement/);
+    assert.match(html, /Complete Statement/);
+    assert.ok(html.includes(`data-statement-mode="${mode === "latest" ? "weekly" : "complete"}"`));
   }
   assert.deepEqual(jsonValue(context, "state"), before);
   assert.match(run(context, 'buildPaymentGroupAdvanceSummaryCopy("summary-group")'), /W: 100 AED[\s\S]*X: 75 AED[\s\S]*Total Advance: 175 AED/);
@@ -2333,15 +2333,13 @@ test("group advance modal switches and copies the selected member summary mode",
     context.__target = { dataset, disabled: false, closest: () => null };
     run(context, 'handleClick({target: {matches: () => false, closest: selector => selector === "[data-action]" ? __target : null}})');
   };
-  click({ action: "set-payment-summary-mode", summaryMode: "advances" });
-  assert.equal(run(context, "modal.mode"), "advances");
-  click({ action: "set-group-advance-summary-mode", summaryMode: "complete" });
-  assert.equal(run(context, "modal.advanceMode"), "complete");
-  click({ action: "copy-payment-group-summary", paymentGroup: "summary-group", summaryMode: "advances", advanceMode: "complete" });
-  assert.equal(run(context, "copiedText"), run(context, 'buildPaymentGroupAdvanceSummaryCopy("summary-group", "complete")'));
-  click({ action: "set-payment-summary-mode", summaryMode: "summary" });
-  click({ action: "copy-payment-group-summary", paymentGroup: "summary-group", summaryMode: "summary" });
-  assert.equal(run(context, "copiedText"), run(context, 'buildPaymentGroupSummaryCopy("summary-group")'));
+  click({ action: "set-payment-summary-mode", summaryMode: "complete" });
+  assert.equal(run(context, "modal.mode"), "complete");
+  click({ action: "copy-payment-statement", statementGroup: "summary-group", statementMode: "complete" });
+  assert.equal(run(context, "copiedText"), run(context, 'buildPaymentStatementCopy({groupId:"summary-group",mode:"complete"})'));
+  click({ action: "set-payment-summary-mode", summaryMode: "weekly" });
+  click({ action: "copy-payment-statement", statementGroup: "summary-group", statementMode: "weekly" });
+  assert.equal(run(context, "copiedText"), run(context, 'buildPaymentStatementCopy({groupId:"summary-group"})'));
 });
 
 test("shared advance adds full taxi payment and shows each member's own usage without double counting", () => {
@@ -2395,7 +2393,7 @@ test("shared advance adds full taxi payment and shows each member's own usage wi
   assertDueStatementReconciles(context, ["a", "b"]);
   assertDueStatementReconciles(context, ["b"]);
   const html = run(context, 'renderAdvanceDetailsModal("a", "latest")');
-  assert.ok(html.includes(run(context, 'escapeHtml(buildPlayerLatestAdvanceSummaryCopy("a"))')));
+  assert.ok(html.includes(run(context, 'escapeHtml(buildPaymentStatementCopy({groupId:"summary-group",advance:true}))')));
   assert.deepEqual(jsonValue(context, "state"), before);
   assert.deepEqual(jsonValue(context, '({a: playerAdvanceSummary("a"), credit: playerRemainingCredit("b"), due: playerBalance("b")})'), expected);
   run(context, 'reversePaymentTransaction(state.paymentTransactions.find(t => t.type === "player-payment").id)');
@@ -2494,7 +2492,7 @@ test("exhausted shared advances do not convert later cash or activity Credit unt
   `);
   assert.equal(run(context, 'playerRemainingAdvance("a") + playerRemainingAdvance("b")'), 0);
   assert.equal(run(context, 'playerRemainingCredit("b")'), 14);
-  assert.doesNotMatch(run(context, 'buildPaymentGroupAdvanceSummaryCopy("summary-group")'), /paid for Taxi after closure/);
+  assert.match(run(context, 'buildPaymentGroupAdvanceSummaryCopy("summary-group")'), /Other Activity Contributions \(outside Advance\)[\s\S]*paid for Taxi after closure: 14 AED/);
   run(context, `
     recordPlayerAdvance("a", 100).date = "2026-09-20";
     state.activities.push(normalizeActivity({ id: "new-taxi", name: "New Taxi", date: "2026-09-20", totalPaid: 14,
@@ -5627,13 +5625,12 @@ test("payments page records player advances and copies deduction summary", () =>
   assert.match(completeCopy, /_This is an automated message generated via AD Smashers Manager app\._$/);
 
   const detailsHtml = run(context, 'renderAdvanceDetailsModal("payer")');
-  assert.match(detailsHtml, /Advance Summary/);
-  assert.match(detailsHtml, /Latest Advance/);
-  assert.match(detailsHtml, /Complete Summary/);
-  assert.match(detailsHtml, /Copy Latest Advance/);
-  assert.match(detailsHtml, /copy-player-advance-summary/);
+  assert.match(detailsHtml, /Weekly Statement/);
+  assert.match(detailsHtml, /Complete Statement/);
+  assert.match(detailsHtml, /Copy Weekly Statement/);
+  assert.match(detailsHtml, /copy-payment-statement/);
   const completeDetailsHtml = run(context, 'renderAdvanceDetailsModal("payer", "complete")');
-  assert.match(completeDetailsHtml, /Copy Complete Summary/);
+  assert.match(completeDetailsHtml, /Copy Complete Statement/);
   assert.match(completeDetailsHtml, /data-summary-mode="complete"/);
 
   const historyHtml = run(context, 'renderAdvanceHistoryModal("payer")');
@@ -8632,12 +8629,12 @@ test("cloud save commits a versioned write with update-time precondition", async
   assert.equal(workspaceWrite.update.fields.version.integerValue, "8");
   assert.equal(workspaceWrite.update.fields.collections.mapValue.fields.players.arrayValue.values[0].stringValue, "p1");
   assert.equal(workspaceWrite.currentDocument.updateTime, "2026-07-03T04:00:00.000000Z");
-  assert.deepEqual(workspaceWrite.updateMask.fieldPaths, ["appId", "name", "schemaVersion", "version", "updatedAt", "updatedBy", "clientId", "saveId", "collections"]);
+  assert.deepEqual(workspaceWrite.updateMask.fieldPaths, ["appId", "name", "schemaVersion", "minimumWriteProtocol", "version", "updatedAt", "updatedBy", "clientId", "saveId", "collections"]);
   assert.equal(settingsWrite.update.name, "projects/home-kaish/databases/(default)/documents/adSmashers/main/settings/current");
   assert.equal(playerWrite.update.fields.name.stringValue, "Saved Player");
   assert.ok(auditWrite, "save should write an audit log");
   assert.equal(auditWrite.update.fields.action.stringValue, "cloudSave");
-  assert.equal(auditWrite.update.fields.writeProtocol.integerValue, "2");
+  assert.equal(auditWrite.update.fields.writeProtocol.integerValue, "3");
   assert.equal(auditWrite.update.fields.retentionDays.integerValue, "30");
   assert.equal(auditWrite.update.fields.actor.mapValue.fields.email.stringValue, "admin@adsmashers.app");
   assert.equal(auditWrite.update.fields.actor.mapValue.fields.uid.stringValue, "test-uid");

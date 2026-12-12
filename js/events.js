@@ -506,6 +506,41 @@ function handleClick(event) {
     render();
     return;
   }
+  if (action === "toggle-cleared-payments") {
+    uiState[actionTarget.dataset.filter] = !paymentStatusVisible(actionTarget.dataset.filter, actionTarget.dataset.defaultVisible === "true");
+    saveUiState();
+    render();
+    return;
+  }
+  if (action === "restore-payment-group") {
+    const group = getPaymentGroup(actionTarget.dataset.paymentGroup);
+    if (group) {
+      const members = group.playerIds.filter(id => playerIsSelectable(getPlayer(id)));
+      if (!members.length) { showToast("Restore a group member in Players first."); return; }
+      const payerId = members.includes(group.payerId) ? group.payerId : members[0];
+      if (paymentGroupMembershipConflicts(members, group.id, payerId).length) {
+        showToast("Some members have joined another active group. Update that group before restoring this one."); return;
+      }
+      group.playerIds = members;
+      group.payerId = payerId;
+      group.discontinuedAt = ""; saveState(); render();
+    }
+    return;
+  }
+  if (action === "discontinue-player") {
+    const player = getPlayer(actionTarget.dataset.player);
+    if (player) {
+      (state.paymentGroups || []).filter(group => !group.discontinuedAt && group.active !== false && group.playerIds.includes(player.id)).forEach(group => {
+        closePaymentGroupPeriod(group);
+        group.playerIds = group.playerIds.filter(id => id !== player.id);
+        if (group.payerId === player.id) group.payerId = group.playerIds[0] || "";
+        if (!group.playerIds.length) group.discontinuedAt = new Date().toISOString();
+      });
+      player.archivedAt = new Date().toISOString();
+      saveState(); render(); showToast("Player discontinued. History and balances retained.");
+    }
+    return;
+  }
   if (action === "pay-payment-group") {
     const group = getPaymentGroup(actionTarget.dataset.paymentGroup);
     if (group) {
@@ -602,36 +637,8 @@ function handleClick(event) {
     render();
     return;
   }
-  if (action === "set-group-advance-summary-mode" && modal?.type === "paymentGroupSummary") {
-    modal = { ...modal, mode: "advances", advanceMode: actionTarget.dataset.summaryMode === "complete" ? "complete" : "latest" };
-    render();
-    return;
-  }
-  if (action === "copy-player-payment-summary") {
-    const mode = actionTarget.dataset.summaryMode === "reminder" ? "reminder" : "summary";
-    const text = mode === "reminder"
-      ? buildPlayerPaymentReminderCopy(actionTarget.dataset.player)
-      : buildPlayerPaymentSummaryCopy(actionTarget.dataset.player);
-    copyText(text, mode === "reminder" ? "Payment reminder copied." : "Payment summary copied.");
-    render();
-    return;
-  }
-  if (action === "copy-player-advance-summary") {
-    const mode = actionTarget.dataset.summaryMode === "complete" ? "complete" : "latest";
-    const text = mode === "complete"
-      ? buildPlayerCompleteAdvanceSummaryCopy(actionTarget.dataset.player)
-      : buildPlayerLatestAdvanceSummaryCopy(actionTarget.dataset.player);
-    copyText(text, mode === "complete" ? "Complete Advance summary copied." : "Latest Advance copied.");
-    render();
-    return;
-  }
-  if (action === "copy-payment-group-summary") {
-    const mode = actionTarget.dataset.summaryMode;
-    const text = mode === "reminder"
-      ? buildPaymentGroupReminderCopy(actionTarget.dataset.paymentGroup)
-      : mode === "advances" ? buildPaymentGroupAdvanceSummaryCopy(actionTarget.dataset.paymentGroup, actionTarget.dataset.advanceMode) : buildPaymentGroupSummaryCopy(actionTarget.dataset.paymentGroup);
-    copyText(text, mode === "reminder" ? "Payment group reminder copied." : "Payment group summary copied.");
-    render();
+  if (action === "copy-payment-statement") {
+    copyText(buildPaymentStatementCopy({ playerId: actionTarget.dataset.statementPlayer, groupId: actionTarget.dataset.statementGroup, mode: actionTarget.dataset.statementMode, advance: actionTarget.dataset.statementAdvance === "true" }), "Statement copied.");
     return;
   }
   if (action === "edit-session") {
@@ -1051,8 +1058,8 @@ function handleClick(event) {
       openDeleteConfirmation({
         deleteType: "payment-group",
         paymentGroupId: group.id,
-        title: "Delete Payment Group",
-        message: `Delete ${group.name || "this payment group"}? Past payment history will remain.`
+        title: "Discontinue Payment Group",
+        message: `Discontinue ${group.name || "this payment group"}? Past allocations remain unchanged. Future charges and payments are handled individually. The group can be restored.`
       });
     }
     return;
@@ -1103,6 +1110,16 @@ function handleClick(event) {
 }
 
 function handleInput(event) {
+  const statementWeek = event.target.closest("[data-statement-week-end]");
+  if (statementWeek) {
+    const sunday = statementFollowingSunday(statementWeek.value);
+    if (sunday) {
+      statementWeek.value = sunday;
+      uiState.statementWeekEnd = sunday;
+      saveUiState(); render();
+    }
+    return;
+  }
   const paymentsSearchInput = event.target.closest("[data-payments-search]");
   if (paymentsSearchInput) {
     const cursorPosition = paymentsSearchInput.selectionStart ?? paymentsSearchInput.value.length;
@@ -1186,6 +1203,10 @@ function handleInput(event) {
   }
   const activityForm = event.target.closest('form[data-form="activity"]');
   if (activityForm) {
+    if (event.target.name === "totalPaid" && activityForm.querySelectorAll('[name="contributionPlayerId"]').length === 1) {
+      const amount = activityForm.querySelector('[name="contributionAmount"]');
+      if (amount) amount.value = event.target.value;
+    }
     captureActivityDraft(activityForm);
     if (event.target.closest("[data-activity-split-mode]")) {
       resetActivityDraftSplitValues(activityDraft, event.target.value);
@@ -1683,6 +1704,7 @@ async function handleSubmit(event) {
       return;
     }
     const groupData = normalizePaymentGroup({
+      ...existingGroup,
       id: existingGroup?.id || createId("payment-group"),
       name: groupName,
       payerId: paymentGroupDraft.payerId,
@@ -1691,6 +1713,10 @@ async function handleSubmit(event) {
       active: true
     });
     if (existingGroup) {
+      if (JSON.stringify(existingGroup.playerIds) !== JSON.stringify(groupData.playerIds) || existingGroup.payerId !== groupData.payerId) {
+        closePaymentGroupPeriod(existingGroup);
+        groupData.financialPeriods = existingGroup.financialPeriods;
+      }
       Object.assign(existingGroup, groupData);
       showToast("Payment group updated.");
     } else {
