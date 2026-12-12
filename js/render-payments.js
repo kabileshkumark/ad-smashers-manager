@@ -66,18 +66,41 @@ function renderPaymentsSearch(value) {
   `;
 }
 
+function paymentStatusVisible(key, defaultVisible = false) {
+  return uiState[key] === undefined ? defaultVisible : Boolean(uiState[key]);
+}
+
+function renderPaymentVisibility(scope, clearKey, multiple = false) {
+  const options = multiple ? [[`show${scope}Due`, "due", "clock", true], [`show${scope}Credit`, "credit", "wallet", true], [clearKey, "cleared", "check", false]] : [[clearKey, "cleared", "check", false]];
+  return `<div class="payment-visibility-controls" role="group" aria-label="${scope} visibility">${options.map(([key,label,glyph,defaultVisible]) => {
+    const visible = paymentStatusVisible(key,defaultVisible);
+    const title = `${visible ? "Hide" : "Show"} ${label}${scope === "Balances" && label === "credit" ? " and advance balances" : ""}`;
+    return `<button class="btn icon-only payment-visibility-toggle" type="button" data-action="toggle-cleared-payments" data-filter="${key}" data-default-visible="${defaultVisible}" data-status="${label}" aria-pressed="${visible}" aria-label="${title}" title="${title}">${icon(glyph)}</button>`;
+  }).join("")}</div>`;
+}
+
+function paymentMatchesVisibility(scope, clearKey, due, credit) {
+  return (due > 0 && paymentStatusVisible(`show${scope}Due`,true)) || (credit > 0 && paymentStatusVisible(`show${scope}Credit`,true)) || (due <= 0 && credit <= 0 && paymentStatusVisible(clearKey));
+}
+
+function renderDiscontinuedPaymentGroups() {
+  const groups = (state.paymentGroups || []).filter(group => group.active !== false && group.discontinuedAt);
+  return groups.length ? `<details><summary>Discontinued groups (${groups.length})</summary>${groups.map(group => `<article class="row-card"><h3>${escapeHtml(group.name)}</h3><div class="toolbar"><button class="btn icon-only" data-action="open-group-payment-history" data-payment-group="${escapeAttr(group.id)}" aria-label="History for ${escapeAttr(group.name)}" title="History">${icon("history")}</button><button class="btn icon-only" data-action="restore-payment-group" data-payment-group="${escapeAttr(group.id)}" aria-label="Restore ${escapeAttr(group.name)}" title="Restore">${icon("refresh")}</button></div></article>`).join("")}</details>` : "";
+}
+
 function renderPayments() {
   const activePlayers = activePlayersAlphabetical();
   const financePlayers = ledgerPlayersAlphabetical();
-  const balancePlayers = balancePlayersOrder(financePlayers.filter((player) => playerIsSelectable(player) || playerHasUnsettledFinances(player.id)));
-  const advancePlayers = advancePlayersOrder(financePlayers);
+  const balancePlayers = balancePlayersOrder(financePlayers.filter((player) => playerIsSelectable(player) && paymentMatchesVisibility("Balances", "showClearedBalances", playerBalance(player.id), playerRemainingAdvance(player.id) + playerRemainingCredit(player.id))));
+  const advancePlayers = advancePlayersOrder(financePlayers).filter(player => playerIsSelectable(player) && (uiState.showClearedAdvances || playerRemainingAdvance(player.id) > 0));
   const totalOwed = financePlayers.reduce((total, player) => total + playerBalance(player.id), 0);
   const activities = [...(state.activities || [])].sort((a, b) => `${b.date}${b.name}`.localeCompare(`${a.date}${a.name}`));
   const shuttleActivities = activities.filter((activity) => activityIsShuttle(activity));
-  const sharedActivities = activities.filter((activity) => !activityIsShuttle(activity));
-  const paymentGroups = paymentGroupsList();
+  const sharedActivities = activities.filter((activity) => !activityIsShuttle(activity) && paymentMatchesVisibility("Activities", "showClearedActivities", activityOutstandingAfterCoverage(activity), activityGeneratedCreditTotal(activity)));
+  const paymentGroups = paymentGroupsList().filter(group => uiState.showClearedGroups || paymentGroupBalance(group) > 0);
   const paymentsSearch = String(uiState.paymentsSearch || "");
   const searchTerm = normalizeSearchTerm(paymentsSearch);
+  const archivedBalancePlayers = balancePlayersOrder(financePlayers.filter(player => player.archivedAt && paymentMatchesVisibility("Balances", "showClearedBalances", playerBalance(player.id), playerRemainingAdvance(player.id) + playerRemainingCredit(player.id)) && (!searchTerm || matchesSearch(playerBalanceSearchText(player), searchTerm))));
   const filteredBalancePlayers = searchTerm ? balancePlayers.filter((player) => matchesSearch(playerBalanceSearchText(player), searchTerm)) : balancePlayers;
   const filteredAdvancePlayers = searchTerm ? advancePlayers.filter((player) => matchesSearch(advanceSearchText(player), searchTerm)) : advancePlayers;
   const filteredPaymentGroups = searchTerm ? paymentGroups.filter((group) => matchesSearch(paymentGroupSearchText(group), searchTerm)) : paymentGroups;
@@ -98,27 +121,31 @@ function renderPayments() {
       </div>
       ${renderPaymentsSearch(paymentsSearch)}
       ${renderPaymentGroupsPanel(filteredPaymentGroups, Boolean(searchTerm))}
+      ${renderDiscontinuedPaymentGroups()}
       ${renderAdvancePanel(filteredAdvancePlayers, activePlayers, Boolean(searchTerm))}
       <section class="panel">
-        <div class="section-heading">
+        <div class="section-heading payment-section-heading">
           <div>
             <h2>Player Balances</h2>
             <p>${searchTerm ? `${currency(filteredOwed)} shown, ${currency(totalOwed)} owed across all players` : `${currency(totalOwed)} owed across all players`}</p>
           </div>
+          ${renderPaymentVisibility("Balances", "showClearedBalances", true)}
         </div>
         <div class="payment-ledger-list">
-          ${filteredBalancePlayers.length ? filteredBalancePlayers.map((player) => renderPlayerBalanceRow(player)).join("") : `<div class="empty">${searchTerm ? "No matching player balances." : "Add players first to track payments."}</div>`}
+          ${filteredBalancePlayers.length ? filteredBalancePlayers.map((player) => renderPlayerBalanceRow(player)).join("") : `<div class="empty">No player balances match the current filters.</div>`}
         </div>
+        ${financePlayers.some(player => player.archivedAt) ? `<details><summary>Discontinued player balances (${archivedBalancePlayers.length})</summary>${archivedBalancePlayers.length ? archivedBalancePlayers.map(renderPlayerBalanceRow).join("") : '<div class="empty">No player balances match the current filters.</div>'}</details>` : ""}
       </section>
       <section class="panel">
-        <div class="section-heading">
+        <div class="section-heading payment-section-heading">
           <div>
             <h2>Activities</h2>
             <p>Dinner or other shared costs split across selected players</p>
           </div>
+          ${renderPaymentVisibility("Activities", "showClearedActivities", true)}
         </div>
         <div class="activity-list">
-          ${filteredActivities.length ? filteredActivities.map((activity) => renderActivityRow(activity)).join("") : `<div class="empty">${searchTerm ? "No matching activities." : "No shared activities added yet."}</div>`}
+          ${filteredActivities.length ? filteredActivities.map((activity) => renderActivityRow(activity)).join("") : `<div class="empty">No activities match the current filters.</div>`}
         </div>
       </section>
       ${renderShuttleSpentPanel(filteredShuttleActivities, Boolean(searchTerm))}
@@ -264,17 +291,18 @@ function renderShuttleSpentHistoryRow(activity) {
 function renderPaymentGroupsPanel(groups, isFiltered = false) {
   return `
     <section class="panel payment-groups-panel">
-      <div class="section-heading">
+      <div class="section-heading payment-section-heading">
         <div>
           <h2>Payment Groups</h2>
           <p>Save couples, roommates, or regular split groups for one-click payment.</p>
         </div>
+        ${renderPaymentVisibility("Groups", "showClearedGroups")}
       </div>
       <div class="payment-group-grid">
         ${
           groups.length
             ? groups.map((group) => renderPaymentGroupCard(group)).join("")
-            : `<div class="empty">${isFiltered ? "No matching payment groups." : "No saved payment groups yet."}</div>`
+            : `<div class="empty">No payment groups match the current filters.</div>`
         }
       </div>
     </section>
@@ -312,7 +340,7 @@ function renderPaymentGroupCard(group) {
           <button class="btn icon-only" type="button" data-action="open-payment-group-summary" data-payment-group="${escapeAttr(group.id)}" aria-label="View payment summary for ${escapeAttr(group.name || "group")}" title="View Payment Summary">${icon("eye")}</button>
           <button class="btn icon-only" type="button" data-action="open-group-payment-history" data-payment-group="${escapeAttr(group.id)}" ${historyItems.length ? "" : "disabled"} aria-label="Payment history for ${escapeAttr(group.name || "group")}" title="Payment history">${icon("history")}</button>
           <button class="btn icon-only" type="button" data-action="edit-payment-group" data-payment-group="${escapeAttr(group.id)}" aria-label="Edit ${escapeAttr(group.name || "group")}" title="Edit">${icon("edit")}</button>
-          <button class="btn icon-only danger" type="button" data-action="delete-payment-group" data-payment-group="${escapeAttr(group.id)}" aria-label="Delete ${escapeAttr(group.name || "group")}" title="Delete">${icon("trash")}</button>
+          <button class="btn icon-only" type="button" data-action="delete-payment-group" data-payment-group="${escapeAttr(group.id)}" aria-label="Discontinue ${escapeAttr(group.name || "group")}" title="Discontinue">${icon("pause")}</button>
         </div>
       </div>
     </form>
@@ -328,11 +356,12 @@ function renderAdvancePanel(players, activePlayers, isFiltered = false) {
     : `${currency(totalBalance)} balance after ${currency(totalDeducted)} deducted`;
   return `
     <section class="panel advance-panel">
-      <div class="section-heading">
+      <div class="section-heading payment-section-heading">
         <div>
           <h2>Advance</h2>
           <p>${subtitle}</p>
         </div>
+        ${renderPaymentVisibility("Advances", "showClearedAdvances")}
       </div>
       <form class="row-card advance-payment-form" data-form="advance-payment">
         <div class="row-main advance-payment-grid">
@@ -345,7 +374,7 @@ function renderAdvancePanel(players, activePlayers, isFiltered = false) {
         </div>
       </form>
       <div class="advance-list">
-        ${players.length ? players.map((player) => renderAdvanceRow(player)).join("") : `<div class="empty">${isFiltered ? "No matching advances." : "No advance payments recorded yet."}</div>`}
+        ${players.length ? players.map((player) => renderAdvanceRow(player)).join("") : `<div class="empty">No advances match the current filters.</div>`}
       </div>
     </section>
   `;
@@ -378,34 +407,8 @@ function renderAdvanceRow(player) {
 }
 
 function renderAdvanceDetailsModal(playerId = "", mode = "latest") {
-  const player = getPlayer(playerId);
-  const playerName = player?.name || player?.displayName || "Player";
-  const activeMode = mode === "complete" ? "complete" : "latest";
-  const summaryText = activeMode === "complete"
-    ? buildPlayerCompleteAdvanceSummaryCopy(playerId)
-    : buildPlayerLatestAdvanceSummaryCopy(playerId);
-  const copyLabel = activeMode === "complete" ? "Copy Complete Summary" : "Copy Latest Advance";
-  return `
-    <div class="modal-backdrop" data-modal-backdrop>
-      <div class="modal-card payment-summary-modal" role="dialog" aria-modal="true" aria-labelledby="advance-details-modal-title">
-        <div class="section-heading">
-          <div>
-            <h2 class="modal-title" id="advance-details-modal-title">Advance Summary</h2>
-            <p>${escapeHtml(playerName)}</p>
-          </div>
-          <button class="btn icon-button" type="button" data-action="close-modal" aria-label="Close">X</button>
-        </div>
-        ${renderPaymentSummaryModeControl([
-          { value: "latest", label: "Latest Advance" },
-          { value: "complete", label: "Complete Summary" }
-        ], activeMode)}
-        ${renderPaymentSummaryPreview(summaryText, `${playerName} ${activeMode} Advance`)}
-        <div class="toolbar nowrap confirm-actions payment-summary-copy-actions">
-          <button class="btn primary" type="button" data-action="copy-player-advance-summary" data-player="${escapeAttr(playerId)}" data-summary-mode="${escapeAttr(activeMode)}">${copyLabel}</button>
-        </div>
-      </div>
-    </div>
-  `;
+  const group = playerSingleAdvanceGroup(playerId);
+  return renderPaymentStatementModal({ playerId: group ? "" : playerId, groupId: group?.id || "", mode, advance: true });
 }
 
 function renderAdvanceHistoryModal(playerId = "") {
@@ -602,7 +605,7 @@ function renderActivityContributions(players) {
             </label>
             <label class="field compact-field activity-contribution-amount">
               <span class="visually-hidden">Amount paid by payer ${index + 1}</span>
-              <input class="input" type="number" name="contributionAmount" min="0" step="0.01" inputmode="decimal" value="${escapeAttr(contribution.amount ?? "")}" placeholder="0" aria-label="Amount paid by payer ${index + 1}" />
+              <input class="input" type="number" name="contributionAmount" min="0" step="0.01" inputmode="decimal" ${contributions.length === 1 ? "readonly" : ""} value="${escapeAttr(contributions.length === 1 ? activityDraft.totalPaid || "" : contribution.amount ?? "")}" placeholder="0" aria-label="Amount paid by payer ${index + 1}" />
             </label>
             <button class="btn icon-only danger" type="button" data-action="activity-remove-contribution" data-contribution-index="${index}" ${contributions.length > 1 ? "" : "disabled"} aria-label="Remove payer ${index + 1}" title="Remove Payer">${icon("trash")}</button>
           </div>

@@ -553,6 +553,7 @@ function structuredStateWrites(cleanState, nextVersion, auditLogDocuments = [], 
           appId: "adSmashers",
           name: cleanState.settings?.clubName || "AD Smashers Manager",
           schemaVersion: FIRESTORE_SCHEMA_VERSION,
+          minimumWriteProtocol: (cleanState.paymentGroups || []).some(group => group.financialPeriods?.length) ? 3 : 2,
           version: nextVersion,
           updatedAt: createdAt.toISOString(),
           updatedBy: context.actor.email,
@@ -562,7 +563,7 @@ function structuredStateWrites(cleanState, nextVersion, auditLogDocuments = [], 
         })
       },
       updateMask: {
-        fieldPaths: ["appId", "name", "schemaVersion", "version", "updatedAt", "updatedBy", "clientId", "saveId", "collections"]
+        fieldPaths: ["appId", "name", "schemaVersion", "minimumWriteProtocol", "version", "updatedAt", "updatedBy", "clientId", "saveId", "collections"]
       },
       currentDocument: context.precondition
     }
@@ -621,7 +622,7 @@ function cloudSaveAuditWrite(saveId, clientId, version, collectionIds, createdAt
         appId: "adSmashers",
         version,
         appVersion: APP_VERSION,
-        writeProtocol: 2,
+        writeProtocol: 3,
         recoveryId: context.recoveryId,
         baseVersion: context.baseVersion,
         baseUpdateTime: context.updateTime,

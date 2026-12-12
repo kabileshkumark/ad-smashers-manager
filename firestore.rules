@@ -88,7 +88,9 @@ service cloud.firestore {
         && after.version == before.version + 1
         && after.saveId != before.get("saveId", "")
         && audit.id == after.saveId
-        && audit.writeProtocol == 2
+        && audit.writeProtocol in [2, 3]
+        && audit.writeProtocol >= after.get("minimumWriteProtocol", 2)
+        && after.get("minimumWriteProtocol", 2) >= before.get("minimumWriteProtocol", 2)
         && audit.baseVersion == before.version
         && audit.version == after.version
         && audit.recoveryId == after.get("recoveryId", "")

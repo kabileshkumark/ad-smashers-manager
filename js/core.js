@@ -176,6 +176,7 @@ function financeCurrency(value) {
 
 function icon(name) {
   const icons = {
+    pause: `<rect x="6" y="4" width="4" height="16" rx="1" /><rect x="14" y="4" width="4" height="16" rx="1" />`,
     dashboard: `<rect x="3" y="3" width="7" height="9" rx="1.5" /><rect x="14" y="3" width="7" height="5" rx="1.5" /><rect x="14" y="12" width="7" height="9" rx="1.5" /><rect x="3" y="16" width="7" height="5" rx="1.5" />`,
     calendar: `<path d="M8 2v4" /><path d="M16 2v4" /><rect x="3" y="4" width="18" height="18" rx="2" /><path d="M3 10h18" />`,
     court: `<rect x="4" y="3" width="16" height="18" rx="2" /><path d="M4 12h16" /><path d="M12 3v18" /><path d="M8 7h8" /><path d="M8 17h8" />`,

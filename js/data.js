@@ -442,6 +442,8 @@ function normalizePaymentGroup(group, players = state?.players || []) {
     payerId,
     playerIds,
     guests: normalizePaymentGroupGuests(group?.guests || []),
+    financialPeriods: group?.financialPeriods || [],
+    discontinuedAt: group?.discontinuedAt || "",
     active: group?.active !== false
   };
 }
@@ -897,6 +899,7 @@ function captureActivityDraft(form) {
   const contributions = contributionPlayerIds.length
     ? contributionPlayerIds.map((playerId, index) => ({ playerId: activeIds.has(playerId) ? playerId : "", amount: contributionAmounts[index] || "" }))
     : fallbackPaidById ? [{ playerId: fallbackPaidById, amount: String(formData.get("totalPaid") || "") }] : [];
+  if (contributions.length === 1) contributions[0].amount = String(formData.get("totalPaid") || "");
   const splitPlayerIds = formData.getAll("splitPlayerId").map((value) => String(value || ""));
   const splitValueEntries = formData.getAll("splitValue");
   const splitValues = { ...(activityDraft.splitValues || {}) };

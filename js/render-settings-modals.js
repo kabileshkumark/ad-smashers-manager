@@ -349,67 +349,35 @@ function renderPaymentSummaryPreview(summaryText, label) {
 }
 
 function renderPlayerPaymentSummaryModal(playerId = "", mode = "reminder") {
-  const player = getPlayer(playerId);
-  const playerName = player?.name || player?.displayName || "Player";
-  const activeMode = mode === "reminder" ? "reminder" : "summary";
-  const summaryText = activeMode === "reminder"
-    ? buildPlayerPaymentReminderCopy(playerId)
-    : buildPlayerPaymentSummaryCopy(playerId);
-  const copyLabel = activeMode === "reminder" ? "Copy Reminder" : "Copy Summary";
-  return `
-    <div class="modal-backdrop" data-modal-backdrop>
-      <div class="modal-card payment-summary-modal" role="dialog" aria-modal="true" aria-labelledby="player-payment-details-title">
-        <div class="section-heading">
-          <div>
-            <h2 class="modal-title" id="player-payment-details-title">Payment Summary</h2>
-            <p>${escapeHtml(playerName)}</p>
-          </div>
-          <button class="btn icon-button" type="button" data-action="close-modal" aria-label="Close">X</button>
-        </div>
-        ${renderPaymentSummaryModeControl([
-          { value: "reminder", label: "Due Reminder" },
-          { value: "summary", label: "Summary" }
-        ], activeMode)}
-        ${renderPaymentSummaryPreview(summaryText, `${playerName} ${activeMode}`)}
-        <div class="toolbar nowrap confirm-actions payment-summary-copy-actions">
-          <button class="btn primary" type="button" data-action="copy-player-payment-summary" data-player="${escapeAttr(playerId)}" data-summary-mode="${escapeAttr(activeMode)}">${copyLabel}</button>
-        </div>
-      </div>
-    </div>
-  `;
+  return renderPaymentStatementModal({ playerId, mode });
 }
 
 function renderPaymentGroupSummaryModal(groupId = "", mode = "reminder", advanceMode = "latest") {
-  const group = getPaymentGroup(groupId);
-  const hasAdvances = Boolean(group && paymentGroupAdvancePlayerIds(group).length);
-  const activeMode = mode === "advances" && hasAdvances ? "advances" : mode === "reminder" ? "reminder" : "summary";
-  const activeAdvanceMode = advanceMode === "complete" ? "complete" : "latest";
-  const summaryText = activeMode === "reminder"
-    ? buildPaymentGroupReminderCopy(groupId)
-    : activeMode === "advances" ? buildPaymentGroupAdvanceSummaryCopy(groupId, activeAdvanceMode) : buildPaymentGroupSummaryCopy(groupId);
-  const copyLabel = activeMode === "reminder" ? "Copy Reminder" : activeMode === "advances" ? (activeAdvanceMode === "complete" ? "Copy Complete Summary" : "Copy Latest Advances") : "Copy Summary";
+  return renderPaymentStatementModal({ groupId, mode: mode === "advances" ? advanceMode : mode });
+}
+
+function renderPaymentStatementModal({ playerId = "", groupId = "", mode = "weekly", advance = false } = {}) {
+  const activeMode = ["summary", "complete"].includes(mode) ? "complete" : advance && mode === "since-advance" ? "since-advance" : "weekly";
+  const name = groupId ? getPaymentGroup(groupId)?.name || "Payment group" : getPlayerName(playerId);
+  const summaryText = buildPaymentStatementCopy({ playerId, groupId, mode: activeMode, advance });
   return `
     <div class="modal-backdrop" data-modal-backdrop>
-      <div class="modal-card payment-summary-modal" role="dialog" aria-modal="true" aria-labelledby="payment-group-copy-title">
-        <div class="section-heading">
-          <div>
-            <h2 class="modal-title" id="payment-group-copy-title">Payment Group Summary</h2>
-            <p>${escapeHtml(group?.name || "Payment group")}</p>
+      <div class="modal-card payment-summary-modal" role="dialog" aria-modal="true" aria-labelledby="payment-statement-title">
+        <div class="section-heading statement-header ${activeMode === "weekly" ? "statement-header-has-date" : ""}">
+          <div class="statement-header-title">
+            <h2 class="modal-title" id="payment-statement-title">${escapeHtml(name)}</h2>
           </div>
+          ${activeMode === "weekly" ? `<div class="statement-week-field"><input class="input" type="date" aria-label="Week ending" title="Week ending" data-statement-week-end value="${selectedStatementWeekEnd()}" /></div>` : ""}
           <button class="btn icon-button" type="button" data-action="close-modal" aria-label="Close">X</button>
         </div>
         ${renderPaymentSummaryModeControl([
-          { value: "reminder", label: "Due Reminder" },
-          { value: "summary", label: "Summary" },
-          ...(hasAdvances ? [{ value: "advances", label: "Advances" }] : [])
+          { value: "weekly", label: "Weekly Statement" },
+          { value: "complete", label: "Complete Statement" },
+          ...(advance ? [{ value: "since-advance", label: "Since Last Advance" }] : [])
         ], activeMode)}
-        ${activeMode === "advances" ? renderPaymentSummaryModeControl([
-          { value: "latest", label: "Latest Advances" },
-          { value: "complete", label: "Complete Summary" }
-        ], activeAdvanceMode, "set-group-advance-summary-mode") : ""}
-        ${renderPaymentSummaryPreview(summaryText, `${group?.name || "Payment group"} ${activeMode}`)}
+        ${renderPaymentSummaryPreview(summaryText, `${name} ${activeMode} statement`)}
         <div class="toolbar nowrap confirm-actions payment-summary-copy-actions">
-          <button class="btn primary" type="button" data-action="copy-payment-group-summary" data-payment-group="${escapeAttr(groupId)}" data-summary-mode="${escapeAttr(activeMode)}" data-advance-mode="${escapeAttr(activeAdvanceMode)}">${copyLabel}</button>
+          <button class="btn primary" type="button" data-action="copy-payment-statement" data-statement-player="${escapeAttr(playerId)}" data-statement-group="${escapeAttr(groupId)}" data-statement-mode="${activeMode}" data-statement-advance="${advance}">Copy ${activeMode === "complete" ? "Complete Statement" : activeMode === "since-advance" ? "Since Last Advance" : "Weekly Statement"}</button>
         </div>
       </div>
     </div>
